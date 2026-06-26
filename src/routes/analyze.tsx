@@ -54,12 +54,13 @@ interface Msg {
 }
 
 // 约束文档（GET /api/prompts）：每份含当前生效内容 + 是否自定义
-type PromptKey = "select" | "write"
+type PromptKey = "shortlist" | "select" | "write"
 interface PromptItem {
   content: string
   isCustom: boolean
 }
 interface PromptData {
+  shortlist: PromptItem
   select: PromptItem
   write: PromptItem
 }
@@ -129,6 +130,13 @@ const PROMPT_META: {
   note: string
 }[] = [
   {
+    key: "shortlist",
+    label: "筛选规则",
+    purpose: "从今天几百条新闻里自动筛掉水文、留下能做爆款的高质量真实新闻，喂给后面的选题",
+    writeWhat: "什么算「够格上镜」（有爆点 / 有具体内容 / 普通人关心）、要剔除什么（标题党 / 没内容 / 不重要 / 重复）",
+    note: "只判「够不够格」不挑主线；输出是固定 JSON（keep 序号），别改结构",
+  },
+  {
     key: "select",
     label: "选题规则",
     purpose: "从今天抓到的几百条新闻里，挑出 1 条主线 + 2-4 条呼应新闻，决定这期视频「讲什么」",
@@ -152,7 +160,7 @@ const promptTextareaCls =
 // 查看/编辑口播稿约束 prompt：两份各一个可编辑文本框，可保存 / 恢复默认
 function PromptDialog({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<PromptData | null>(null)
-  const [drafts, setDrafts] = useState<Record<PromptKey, string>>({ select: "", write: "" })
+  const [drafts, setDrafts] = useState<Record<PromptKey, string>>({ shortlist: "", select: "", write: "" })
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState("")
   const [saving, setSaving] = useState<PromptKey | null>(null)
@@ -164,7 +172,7 @@ function PromptDialog({ onClose }: { onClose: () => void }) {
     try {
       const d = await apiFetch<PromptData>("prompts")
       setData(d)
-      setDrafts({ select: d.select.content, write: d.write.content })
+      setDrafts({ shortlist: d.shortlist.content, select: d.select.content, write: d.write.content })
     } catch (e: any) {
       setErr(e?.data?.message || e?.message || "读取失败，请重试")
     } finally {

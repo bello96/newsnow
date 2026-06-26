@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest"
 import { createDatabase } from "db0"
 import sqlite from "db0/connectors/better-sqlite3"
-import { resolvePromptContent } from "#/prompts/douyin"
+import { EDITABLE_PROMPT_KEYS, resolvePromptContent } from "#/prompts/douyin"
 import { Prompts } from "#/database/prompts"
 
 describe("resolvePromptContent", () => {
@@ -56,5 +56,11 @@ describe("prompts table", () => {
     await prompts.upsert("write", "w")
     await prompts.remove("write")
     expect(await prompts.get("write")).toBeNull()
+  })
+})
+
+describe("editable prompt keys", () => {
+  it("shortlist / select / write 都可编辑", () => {
+    expect(EDITABLE_PROMPT_KEYS).toEqual(["shortlist", "select", "write"])
   })
 })
