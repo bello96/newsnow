@@ -75,13 +75,12 @@ interface ArchiveData {
 }
 
 // 约束文档（GET /api/prompts）：每份含当前生效内容 + 是否自定义
-type PromptKey = "shortlist" | "select" | "write"
+type PromptKey = "select" | "write"
 interface PromptItem {
   content: string
   isCustom: boolean
 }
 interface PromptData {
-  shortlist: PromptItem
   select: PromptItem
   write: PromptItem
 }
@@ -374,7 +373,6 @@ function ArchiveDialog({
 }
 
 const PROMPT_META: { key: PromptKey; label: string }[] = [
-  { key: "shortlist", label: "初筛去重 prompt · douyin-shortlist.md" },
   { key: "select", label: "选题 prompt · douyin-select.md" },
   { key: "write", label: "写稿规范 · douyin.md" },
 ]
@@ -382,10 +380,10 @@ const PROMPT_META: { key: PromptKey; label: string }[] = [
 const promptTextareaCls =
   "w-full h-64 p-3 border border-primary/20 rounded bg-zinc-200/60 dark:bg-zinc-700/40 text-xs font-mono leading-relaxed focus:outline-none focus:border-primary transition-colors resize-y"
 
-// 查看/编辑口播稿约束 prompt：三份各一个可编辑文本框，可保存 / 恢复默认
+// 查看/编辑口播稿约束 prompt：两份各一个可编辑文本框，可保存 / 恢复默认
 function PromptDialog({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<PromptData | null>(null)
-  const [drafts, setDrafts] = useState<Record<PromptKey, string>>({ shortlist: "", select: "", write: "" })
+  const [drafts, setDrafts] = useState<Record<PromptKey, string>>({ select: "", write: "" })
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState("")
   const [saving, setSaving] = useState<PromptKey | null>(null)
@@ -397,7 +395,7 @@ function PromptDialog({ onClose }: { onClose: () => void }) {
     try {
       const d = await apiFetch<PromptData>("prompts")
       setData(d)
-      setDrafts({ shortlist: d.shortlist.content, select: d.select.content, write: d.write.content })
+      setDrafts({ select: d.select.content, write: d.write.content })
     } catch (e: any) {
       setErr(e?.data?.message || e?.message || "读取失败，请重试")
     } finally {

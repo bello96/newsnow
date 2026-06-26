@@ -10,6 +10,9 @@ export type PromptKey = keyof typeof PROMPT_FILES
 
 export const PROMPT_KEYS = Object.keys(PROMPT_FILES) as PromptKey[]
 
+// 用户可在 /analyze 编辑的 prompt（shortlist 是带 JSON 契约的管道，不开放编辑）
+export const EDITABLE_PROMPT_KEYS: PromptKey[] = ["select", "write"]
+
 // 决定生效内容：DB 覆盖（非空）优先，否则用打包 asset，二者皆空则抛错。纯函数，便于单测。
 export function resolvePromptContent(
   override: string | null | undefined,
