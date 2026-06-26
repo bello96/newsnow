@@ -74,11 +74,16 @@ interface ArchiveData {
   items: ArchiveItem[]
 }
 
-// 约束文档（GET /api/prompts）：初筛 + 选题 + 写稿
+// 约束文档（GET /api/prompts）：每份含当前生效内容 + 是否自定义
+type PromptKey = "shortlist" | "select" | "write"
+interface PromptItem {
+  content: string
+  isCustom: boolean
+}
 interface PromptData {
-  shortlist: string
-  select: string
-  write: string
+  shortlist: PromptItem
+  select: PromptItem
+  write: PromptItem
 }
 
 function pad(n: number) {
@@ -109,7 +114,13 @@ function localInputToSendAt(s: string): number | null {
 }
 
 // 通用弹框外壳：遮罩 + 卡片 + 可滚动内容区 + 可选底部操作栏
-function Modal({ title, icon, onClose, children, footer }: {
+function Modal({
+  title,
+  icon,
+  onClose,
+  children,
+  footer,
+}: {
   title: string
   icon?: string
   onClose: () => void
@@ -267,18 +278,14 @@ function ArchiveDialog({
         <div className="text-sm op-70 mb-3">
           {data.total && data.total > data.count ? (
             <>
-              已用 DeepSeek 从
-              {" "}
-              <b>{data.total}</b>
+              已用 DeepSeek 从 <b>{data.total}</b>
               {" 条精简去重为 "}
               <b className="color-primary">{data.count}</b>
               {" 条，勾选要分析的新闻（默认全选）"}
             </>
           ) : (
             <>
-              今日已归档
-              {" "}
-              <b className="color-primary">{data.count}</b>
+              今日已归档 <b className="color-primary">{data.count}</b>
               {" 条，勾选要分析的新闻（默认全选）"}
             </>
           )}
@@ -324,44 +331,40 @@ function ArchiveDialog({
     )
   }
 
-  const footer
-    = data && data.count > 0
-      ? (
-          <div className="flex items-center gap-3 flex-wrap">
-            <label className="flex items-center gap-1.5 text-sm cursor-pointer">
-              <input
-                ref={selectAllRef}
-                type="checkbox"
-                checked={total > 0 && selected.size === total}
-                onChange={toggleAll}
-              />
-              全选
-            </label>
-            <span className="text-xs op-60">
-              已选
-              {" "}
-              {selected.size}
-              {" / "}
-              {total}
-            </span>
-            {analyzeErr && (
-              <span className="text-xs text-red-500 flex items-center gap-1">
-                <span className="i-ph:warning-circle" />
-                {analyzeErr}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={analyze}
-              disabled={analyzing || selected.size === 0 || !apiKey.trim()}
-              className={$([btnCls, "ml-auto"])}
-            >
-              <span className={analyzing ? "i-ph:circle-dashed animate-spin" : "i-ph:magic-wand"} />
-              {analyzing ? "分析中…" : `立即分析（${selected.size}）`}
-            </button>
-          </div>
-        )
-      : null
+  const footer =
+    data && data.count > 0 ? (
+      <div className="flex items-center gap-3 flex-wrap">
+        <label className="flex items-center gap-1.5 text-sm cursor-pointer">
+          <input
+            ref={selectAllRef}
+            type="checkbox"
+            checked={total > 0 && selected.size === total}
+            onChange={toggleAll}
+          />
+          全选
+        </label>
+        <span className="text-xs op-60">
+          已选 {selected.size}
+          {" / "}
+          {total}
+        </span>
+        {analyzeErr && (
+          <span className="text-xs text-red-500 flex items-center gap-1">
+            <span className="i-ph:warning-circle" />
+            {analyzeErr}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={analyze}
+          disabled={analyzing || selected.size === 0 || !apiKey.trim()}
+          className={$([btnCls, "ml-auto"])}
+        >
+          <span className={analyzing ? "i-ph:circle-dashed animate-spin" : "i-ph:magic-wand"} />
+          {analyzing ? "分析中…" : `立即分析（${selected.size}）`}
+        </button>
+      </div>
+    ) : null
 
   return (
     <Modal title="今日新闻汇总" icon="i-ph:database" onClose={onClose} footer={footer}>
@@ -370,35 +373,76 @@ function ArchiveDialog({
   )
 }
 
-// 查看约束文档弹框：展示选题 + 写稿两份 prompt
+const PROMPT_META: { key: PromptKey; label: string }[] = [
+  { key: "shortlist", label: "初筛去重 prompt · douyin-shortlist.md" },
+  { key: "select", label: "选题 prompt · douyin-select.md" },
+  { key: "write", label: "写稿规范 · douyin.md" },
+]
+
+const promptTextareaCls =
+  "w-full h-64 p-3 border border-primary/20 rounded bg-zinc-200/60 dark:bg-zinc-700/40 text-xs font-mono leading-relaxed focus:outline-none focus:border-primary transition-colors resize-y"
+
+// 查看/编辑口播稿约束 prompt：三份各一个可编辑文本框，可保存 / 恢复默认
 function PromptDialog({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<PromptData | null>(null)
+  const [drafts, setDrafts] = useState<Record<PromptKey, string>>({ shortlist: "", select: "", write: "" })
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState("")
+  const [saving, setSaving] = useState<PromptKey | null>(null)
+  const [msg, setMsg] = useState<Partial<Record<PromptKey, Msg>>>({})
+
+  async function load() {
+    setLoading(true)
+    setErr("")
+    try {
+      const d = await apiFetch<PromptData>("prompts")
+      setData(d)
+      setDrafts({ shortlist: d.shortlist.content, select: d.select.content, write: d.write.content })
+    } catch (e: any) {
+      setErr(e?.data?.message || e?.message || "读取失败，请重试")
+    } finally {
+      setLoading(false)
+    }
+  }
 
   useEffect(() => {
-    let alive = true
-    async function load() {
-      try {
-        const d = await apiFetch<PromptData>("prompts")
-        if (alive) {
-          setData(d)
-        }
-      } catch (e: any) {
-        if (alive) {
-          setErr(e?.data?.message || e?.message || "读取失败，请重试")
-        }
-      } finally {
-        if (alive) {
-          setLoading(false)
-        }
-      }
-    }
     void load()
-    return () => {
-      alive = false
-    }
   }, [])
+
+  async function save(key: PromptKey) {
+    const content = drafts[key]
+    if (!content.trim()) {
+      setMsg((m) => ({ ...m, [key]: { ok: false, text: "内容不能为空" } }))
+      return
+    }
+    setSaving(key)
+    setMsg((m) => ({ ...m, [key]: undefined }))
+    try {
+      await apiFetch("prompts", { method: "PUT", body: { key, content } })
+      setData((d) => (d ? { ...d, [key]: { content, isCustom: true } } : d))
+      setMsg((m) => ({ ...m, [key]: { ok: true, text: "已保存" } }))
+    } catch (e: any) {
+      setMsg((m) => ({ ...m, [key]: { ok: false, text: e?.data?.message || e?.message || "保存失败" } }))
+    } finally {
+      setSaving(null)
+    }
+  }
+
+  async function reset(key: PromptKey) {
+    setSaving(key)
+    setMsg((m) => ({ ...m, [key]: undefined }))
+    try {
+      await apiFetch("prompts", { method: "DELETE", query: { key } })
+      const d = await apiFetch<PromptData>("prompts")
+      setData(d)
+      setDrafts((dr) => ({ ...dr, [key]: d[key].content }))
+      setMsg((m) => ({ ...m, [key]: { ok: true, text: "已恢复默认" } }))
+    } catch (e: any) {
+      setMsg((m) => ({ ...m, [key]: { ok: false, text: e?.data?.message || e?.message || "恢复失败" } }))
+    } finally {
+      setSaving(null)
+    }
+  }
 
   let body: ReactNode = null
   if (loading) {
@@ -417,30 +461,73 @@ function PromptDialog({ onClose }: { onClose: () => void }) {
     )
   } else if (data) {
     body = (
-      <div className="flex flex-col gap-4">
-        {(
-          [
-            { key: "shortlist", label: "初筛去重 prompt · douyin-shortlist.md", text: data.shortlist },
-            { key: "select", label: "选题 prompt · douyin-select.md", text: data.select },
-            { key: "write", label: "写稿规范 · douyin.md", text: data.write },
-          ] as const
-        ).map((p) => (
-          <section key={p.key}>
-            <h4 className="text-sm font-bold op-80 mb-1 flex items-center gap-1">
-              <span className="i-ph:file-text" />
-              {p.label}
-            </h4>
-            <article className="prose prose-sm dark:prose-invert max-w-none border border-primary/15 rounded p-3">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{p.text}</ReactMarkdown>
-            </article>
-          </section>
-        ))}
+      <div className="flex flex-col gap-5">
+        {PROMPT_META.map((p) => {
+          const item = data[p.key]
+          const dirty = drafts[p.key] !== item.content
+          const m = msg[p.key]
+          return (
+            <section key={p.key}>
+              <div className="flex items-center gap-2 mb-1">
+                <h4 className="text-sm font-bold op-80 flex items-center gap-1">
+                  <span className="i-ph:file-text" />
+                  {p.label}
+                </h4>
+                <span
+                  className={$([
+                    "text-xs px-1.5 py-0.5 rounded",
+                    item.isCustom ? "bg-primary/15 color-primary" : "op-50 bg-primary/5",
+                  ])}
+                >
+                  {item.isCustom ? "已自定义" : "默认"}
+                </span>
+              </div>
+              <textarea
+                className={promptTextareaCls}
+                value={drafts[p.key]}
+                spellCheck={false}
+                onChange={(e) => {
+                  setMsg((mm) => ({ ...mm, [p.key]: undefined }))
+                  setDrafts((dr) => ({ ...dr, [p.key]: e.target.value }))
+                }}
+              />
+              <div className="flex items-center gap-2 mt-1.5">
+                <button
+                  type="button"
+                  onClick={() => save(p.key)}
+                  disabled={saving !== null || !dirty || !drafts[p.key].trim()}
+                  className={btnCls}
+                >
+                  <span className={saving === p.key ? "i-ph:circle-dashed animate-spin" : "i-ph:floppy-disk"} />
+                  保存
+                </button>
+                {item.isCustom && (
+                  <button
+                    type="button"
+                    onClick={() => reset(p.key)}
+                    disabled={saving !== null}
+                    className="px-3 py-1.5 rounded text-sm bg-primary/10 hover:bg-primary/20 transition-colors disabled:op-50"
+                  >
+                    <span className="i-ph:arrow-counter-clockwise mr-1" />
+                    恢复默认
+                  </button>
+                )}
+                {m && (
+                  <span className={$(["text-xs flex items-center gap-1", m.ok ? "color-primary" : "text-red-500"])}>
+                    <span className={m.ok ? "i-ph:check-circle" : "i-ph:warning-circle"} />
+                    {m.text}
+                  </span>
+                )}
+              </div>
+            </section>
+          )
+        })}
       </div>
     )
   }
 
   return (
-    <Modal title="口播稿约束文档（prompt）" icon="i-ph:scroll" onClose={onClose}>
+    <Modal title="口播稿 prompt（可编辑）" icon="i-ph:scroll" onClose={onClose}>
       {body}
     </Modal>
   )
@@ -854,7 +941,7 @@ function AnalyzePage() {
             className="text-sm flex items-center gap-1 px-3 py-1.5 rounded bg-primary/10 hover:bg-primary/20 transition-colors"
           >
             <span className="i-ph:scroll" />
-            查看约束文档
+            编辑 prompt
           </button>
         </div>
       </div>
@@ -919,7 +1006,8 @@ function AnalyzePage() {
           )}
 
           <div className="text-xs op-50">
-            点「立即分析」对今日全部素材生成口播稿；或点右上「拉取汇总」——会先用 DeepSeek 把今日新闻精简去重为最多 50 条，你再勾选分析。结果均可复制 / 发送邮件。
+            点「立即分析」对今日全部素材生成口播稿；或点右上「拉取汇总」——会先用 DeepSeek 把今日新闻精简去重为最多 50
+            条，你再勾选分析。结果均可复制 / 发送邮件。
           </div>
         </section>
 

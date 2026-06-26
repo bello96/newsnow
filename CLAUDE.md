@@ -168,7 +168,8 @@ GH Actions cron (每小时整点) → POST /api/cron/analyze
 
 - `server/assets/prompts/douyin.md` 编译时打包进 Nitro storage
 - 运行时通过 `useStorage("assets:server").getItem("prompts/douyin.md")` 读
-- 改 prompt **必须重新部署**才生效（无法热更新）
+- 默认值（asset）改动**必须重新部署**才生效
+- 运行时支持 **DB 覆盖**（`prompts` 表）：在 `/analyze`「编辑 prompt」改的内容存库、即时生效、可「恢复默认」。读取统一走 `server/prompts/douyin.ts` 的 `loadPrompt`（覆盖优先 → 回退 asset）；asset 仅作默认基线
 - 不要内嵌为 .ts 字符串常量——反引号 escape 痛苦且历史不易追溯
 
 ### 约定 6：Resend 邮件 from 地址必须经过域名验证
@@ -233,9 +234,14 @@ server/
 │   │   ├── fetch.post.ts       定时抓取 endpoint（Bearer token 鉴权）
 │   │   └── cleanup.post.ts     30 天前归档清理
 │   ├── archive.get.ts          归档查询（前端用）
+│   ├── prompts.get.ts          三份 prompt 的当前生效内容 + isCustom
+│   ├── prompts.put.ts          保存某份 prompt 覆盖
+│   ├── prompts.delete.ts       删除覆盖（恢复默认）
 │   └── llm/
 │       └── chat.post.ts        OpenAI 兼容 LLM 代理
 ├── database/archive.ts         news_archive 表 CRUD + getArchiveTable 工厂
+├── database/prompts.ts         prompts 表（prompt 覆盖）CRUD + getPromptsTable 工厂
+├── prompts/douyin.ts           prompt 读取：loadPrompt 覆盖优先→回退 asset
 └── utils/auth.ts               verifyCronToken Bearer 校验
 
 src/
