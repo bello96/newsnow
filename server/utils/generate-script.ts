@@ -5,6 +5,11 @@ import { fetchArticles } from "#/utils/fetch-article"
 import { joinChatCompletionsUrl } from "#/utils/llm-url"
 import { getBeijingMidnightUtcMs } from "#/utils/time"
 
+// 质量筛选保留上限：从今日全部归档里精选这么多条高质量候选，喂给选题
+const SHORTLIST_KEEP_LIMIT = 25
+// 归档条数低于此值时跳过质量筛选（太少没必要再花一次 LLM，直接全交给选题）
+const SHORTLIST_MIN_ROWS = 8
+
 export interface LLMConfig {
   apiKey: string
   baseUrl: string
@@ -39,8 +44,8 @@ export interface GenerateResult {
 // 调一次 OpenAI 兼容 chat completions，返回 message.content
 async function chat(
   cfg: LLMConfig,
-  messages: Array<{ role: string, content: string }>,
-  opts: { jsonMode?: boolean, maxTokens?: number } = {},
+  messages: Array<{ role: string; content: string }>,
+  opts: { jsonMode?: boolean; maxTokens?: number } = {},
 ): Promise<string> {
   const chatUrl = joinChatCompletionsUrl(cfg.baseUrl || "https://api.deepseek.com")
   const body: Record<string, any> = {
@@ -107,13 +112,8 @@ function parseSelectJson(raw: string): SelectResult | null {
   }
 }
 
-export interface ShortlistResult {
-  total: number
-  items: ArchiveRow[]
-}
-
-// 从 LLM 的 {"keep":[...]} 提取有效 1-based 序号（去重、限定范围、上限 50）
-function parseKeepIndices(raw: string, max: number): number[] {
+// 从 LLM 的 {"keep":[...]} 提取有效 1-based 序号（去重、限定范围、上限 SHORTLIST_KEEP_LIMIT）
+export function parseKeepIndices(raw: string, max: number): number[] {
   if (!raw) {
     return []
   }
@@ -134,7 +134,7 @@ function parseKeepIndices(raw: string, max: number): number[] {
         seen.add(n)
         out.push(n)
       }
-      if (out.length >= 50) {
+      if (out.length >= SHORTLIST_KEEP_LIMIT) {
         break
       }
     }
@@ -144,28 +144,9 @@ function parseKeepIndices(raw: string, max: number): number[] {
   }
 }
 
-// 初筛去重：把今日全部归档（几百条）交给 LLM 去重 + 过滤，返回最多 50 条候选
-export async function shortlistArchive(cfg: LLMConfig): Promise<ShortlistResult> {
-  if (!cfg.apiKey) {
-    throw createError({ statusCode: 400, message: "LLM API Key 未配置" })
-  }
-  const archiveTable = await getArchiveTable()
-  if (!archiveTable) {
-    throw createError({ statusCode: 500, message: "数据库未就绪" })
-  }
-  const now = Date.now()
-  const todayStart = getBeijingMidnightUtcMs(now)
-  const rows = await archiveTable.range(todayStart, now)
-  if (rows.length === 0) {
-    throw createError({ statusCode: 400, message: "今日尚无归档新闻，请等待自动抓取任务跑过一次后再试" })
-  }
-
-  // 本来就不超过 50 条，无需精简，直接全返回
-  if (rows.length <= 50) {
-    return { total: rows.length, items: rows }
-  }
-
-  const prompt = await getDouyinShortlistPrompt()
+// 质量筛选：把今日归档（几百条）交给 LLM，按「能否做爆款」筛掉水文、去重，返回最多 SHORTLIST_KEEP_LIMIT 条高质量候选。
+// 成功返回筛选后的 rows；LLM 调用失败 / 解析失败返回 null，由调用方降级为「用全部素材」。
+async function qualityShortlist(cfg: LLMConfig, rows: ArchiveRow[]): Promise<ArchiveRow[] | null> {
   // 打乱顺序再喂给 LLM：range 默认「最新在前」，原样给会让模型偏向只挑列表开头（最新）的几条
   const shuffled = [...rows]
   for (let i = shuffled.length - 1; i > 0; i--) {
@@ -175,26 +156,31 @@ export async function shortlistArchive(cfg: LLMConfig): Promise<ShortlistResult>
     shuffled[j] = tmp
   }
   const numbered = shuffled.map((r, i) => `${i + 1}. [${r.sourceId}] ${r.title}`).join("\n")
-  const raw = await chat(
-    cfg,
-    [
-      { role: "system", content: prompt },
-      { role: "user", content: `今日新闻列表（共 ${shuffled.length} 条）：\n${numbered}` },
-    ],
-    { jsonMode: true, maxTokens: 1200 },
-  )
+  let raw: string
+  try {
+    const prompt = await getDouyinShortlistPrompt()
+    raw = await chat(
+      cfg,
+      [
+        { role: "system", content: prompt },
+        { role: "user", content: `今日新闻列表（共 ${shuffled.length} 条）：\n${numbered}` },
+      ],
+      { jsonMode: true, maxTokens: 1200 },
+    )
+  } catch (e: any) {
+    logger.warn(`质量筛选 LLM 调用失败，降级用全部素材：${e?.message ?? e}`)
+    return null
+  }
   const keep = parseKeepIndices(raw, shuffled.length)
   if (keep.length === 0) {
-    // 解析失败降级：取已打乱后的前 50 条（跨全天随机，不会只取最新）
-    logger.warn("shortlist: LLM 选取解析失败，降级随机取样 50 条")
-    return { total: rows.length, items: shuffled.slice(0, 50) }
+    logger.warn("质量筛选解析失败，降级用全部素材")
+    return null
   }
-  const items = keep.map(i => shuffled[i - 1]).filter((r): r is ArchiveRow => Boolean(r))
-  return { total: rows.length, items }
+  return keep.map((i) => shuffled[i - 1]).filter((r): r is ArchiveRow => Boolean(r))
 }
 
 // 拆出稿件第一行的「# 大标题」
-export function splitTitle(raw: string): { title: string | null, body: string } {
+export function splitTitle(raw: string): { title: string | null; body: string } {
   const text = raw.trim()
   if (!text.startsWith("#")) {
     return { title: null, body: text }
@@ -210,32 +196,33 @@ export function splitTitle(raw: string): { title: string | null, body: string } 
 }
 
 // 两阶段生成：① 选题 → ② 抓正文 → ③ 写稿
-export async function generateScript(cfg: LLMConfig, candidates?: PickedItem[]): Promise<GenerateResult> {
+export async function generateScript(cfg: LLMConfig): Promise<GenerateResult> {
   if (!cfg.apiKey) {
     throw createError({ statusCode: 400, message: "LLM API Key 未配置" })
   }
 
-  // 优先使用调用方手选的素材（前端勾选）；未传则取今日全部归档
-  let items: PickedItem[]
-  if (candidates && candidates.length > 0) {
-    items = candidates
-  } else {
-    const archiveTable = await getArchiveTable()
-    if (!archiveTable) {
-      throw createError({ statusCode: 500, message: "数据库未就绪" })
-    }
-    const now = Date.now()
-    const todayStart = getBeijingMidnightUtcMs(now)
-    const rows = await archiveTable.range(todayStart, now)
-    items = rows.map(r => ({ sourceId: r.sourceId, title: r.title, url: r.url }))
+  const archiveTable = await getArchiveTable()
+  if (!archiveTable) {
+    throw createError({ statusCode: 500, message: "数据库未就绪" })
   }
-  if (items.length === 0) {
+  const now = Date.now()
+  const todayStart = getBeijingMidnightUtcMs(now)
+  const rows = await archiveTable.range(todayStart, now)
+  if (rows.length === 0) {
     throw createError({ statusCode: 400, message: "今日尚无归档新闻，请等待自动抓取任务跑过一次后再试" })
   }
 
+  // 质量筛选：达到下限才筛（太少直接全用）；筛选失败降级为全部素材
+  let kept: ArchiveRow[] | null = null
+  if (rows.length >= SHORTLIST_MIN_ROWS) {
+    kept = await qualityShortlist(cfg, rows)
+  }
+  const source = kept ?? rows
+  const items: PickedItem[] = source.map((r) => ({ sourceId: r.sourceId, title: r.title, url: r.url }))
+
   // ① 选题
   const selectPrompt = await getDouyinSelectPrompt()
-  const newsList = items.map(i => `- [${i.sourceId}] ${i.title} (${i.url})`).join("\n")
+  const newsList = items.map((i) => `- [${i.sourceId}] ${i.title} (${i.url})`).join("\n")
   const selectRaw = await chat(
     cfg,
     [
@@ -253,13 +240,13 @@ export async function generateScript(cfg: LLMConfig, candidates?: PickedItem[]):
     hotspots = selected.hotspots
   } else {
     // 选题失败：降级取归档前若干条
-    picked = items.slice(0, 4).map(i => ({ sourceId: i.sourceId, title: i.title, url: i.url }))
+    picked = items.slice(0, 4).map((i) => ({ sourceId: i.sourceId, title: i.title, url: i.url }))
   }
 
   // ② 抓正文（并发，失败降级）
-  const articles = await fetchArticles(picked.map(p => p.url))
-  const articleHits = articles.filter(a => a.ok).length
-  const contentByUrl = new Map(articles.map(a => [a.url, a]))
+  const articles = await fetchArticles(picked.map((p) => p.url))
+  const articleHits = articles.filter((a) => a.ok).length
+  const contentByUrl = new Map(articles.map((a) => [a.url, a]))
 
   const section = (p: PickedItem) => {
     const a = contentByUrl.get(p.url)
