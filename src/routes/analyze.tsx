@@ -372,9 +372,29 @@ function ArchiveDialog({
   )
 }
 
-const PROMPT_META: { key: PromptKey; label: string }[] = [
-  { key: "select", label: "选题 prompt · douyin-select.md" },
-  { key: "write", label: "写稿规范 · douyin.md" },
+const PROMPT_META: {
+  key: PromptKey
+  label: string
+  purpose: string
+  writeWhat: string
+  note: string
+}[] = [
+  {
+    key: "select",
+    label: "选题规则",
+    purpose: "从今天抓到的几百条新闻里，挑出 1 条主线 + 2-4 条呼应新闻，决定这期视频「讲什么」",
+    writeWhat:
+      "选题口味（偏爱哪些类型/热点词，如 AI、特朗普、美股）、什么算「爆款」、多源都在报的热点怎么优先、选题阶段要避开的题材",
+    note: "只负责「选」不写稿；输出是固定 JSON 结构（主线/呼应/热点），别改字段本身；标题、链接原样照抄",
+  },
+  {
+    key: "write",
+    label: "写稿规则",
+    purpose: "把选中的新闻写成 400-500 字口播稿（含吸睛大标题 + 片尾「本期主线」）",
+    writeWhat:
+      "稿件结构与各段字数、开头钩子公式、语言风格（白话/短句/第二人称）、数字读法、要植入的热点、合规红线与安全表达",
+    note: "只管「怎么写」不挑新闻；第一行必须是 # 大标题，正文纯文本不带 markdown；结尾保留「本期主线：…」一行",
+  },
 ]
 
 const promptTextareaCls =
@@ -480,6 +500,20 @@ function PromptDialog({ onClose }: { onClose: () => void }) {
                   {item.isCustom ? "已自定义" : "默认"}
                 </span>
               </div>
+              <div className="mb-2 flex flex-col gap-0.5 text-xs op-60 leading-relaxed">
+                <p>
+                  <span className="font-medium op-80">作用 · </span>
+                  {p.purpose}
+                </p>
+                <p>
+                  <span className="font-medium op-80">该写什么 · </span>
+                  {p.writeWhat}
+                </p>
+                <p>
+                  <span className="font-medium op-80">注意 · </span>
+                  {p.note}
+                </p>
+              </div>
               <textarea
                 className={promptTextareaCls}
                 value={drafts[p.key]}
@@ -525,7 +559,7 @@ function PromptDialog({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Modal title="口播稿 prompt（可编辑）" icon="i-ph:scroll" onClose={onClose}>
+    <Modal title="口播稿规则（可编辑）" icon="i-ph:scroll" onClose={onClose}>
       {body}
     </Modal>
   )
