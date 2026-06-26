@@ -123,6 +123,7 @@
     "cross-spawn": ">=7.0.6",
     "dayjs": "1.11.13",
     "nitropack": "npm:nitro-go@0.0.3",
+    "h3": "npm:h3-nightly@1.15.4-20250730-094032-325a62b",
     "picomatch": "^4.0.2",
     "react": "^19",
     "db0": "^0.3.1",
