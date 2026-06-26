@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { type ReactNode, useEffect, useRef, useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import { useAtom } from "jotai"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
@@ -26,18 +26,11 @@ interface AnalyzeResult {
   articleHits: number
 }
 
-// 前端勾选后传给 /api/analyze 的素材子集
-interface SelectedItem {
-  sourceId: string
-  title: string
-  url: string
-}
-
-// 调 /api/analyze 生成口播稿；items 为空时后端取今日全部归档
-async function requestAnalyze(apiKey: string, model: string, items?: SelectedItem[]): Promise<AnalyzeResult> {
+// 调 /api/analyze 生成口播稿（后端自动取今日全部归档 → 质量筛选 → 选题 → 写稿）
+async function requestAnalyze(apiKey: string, model: string): Promise<AnalyzeResult> {
   return await llmFetch<AnalyzeResult>("analyze", apiKey, {
     method: "POST",
-    body: { baseUrl: DEEPSEEK_BASE_URL, model, items },
+    body: { baseUrl: DEEPSEEK_BASE_URL, model },
   })
 }
 
@@ -60,20 +53,6 @@ interface Msg {
   text: string
 }
 
-// 今日归档汇总（GET /api/archive），口播稿选题的原始素材
-interface ArchiveItem {
-  sourceId: string
-  newsId: string
-  title: string
-  url: string
-  firstSeen: number
-}
-interface ArchiveData {
-  total?: number // 精简模式下为原始条数（> count 表示已 AI 精简）
-  count: number
-  items: ArchiveItem[]
-}
-
 // 约束文档（GET /api/prompts）：每份含当前生效内容 + 是否自定义
 type PromptKey = "select" | "write"
 interface PromptItem {
@@ -87,12 +66,6 @@ interface PromptData {
 
 function pad(n: number) {
   return String(n).padStart(2, "0")
-}
-
-// UTC ms → 北京时间 HH:MM
-function bjTime(ms: number): string {
-  const d = new Date(ms + 8 * 3600 * 1000)
-  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
 }
 
 // sendAt(UTC ms，按北京时间解释) ↔ datetime-local 输入框的 "YYYY-MM-DDTHH:MM"
@@ -145,230 +118,6 @@ function Modal({
         {footer && <div className="p-4 border-t border-primary/15">{footer}</div>}
       </div>
     </div>
-  )
-}
-
-// 拉取汇总弹框：勾选今日归档素材（默认全选）→ 底部「立即分析」生成口播稿
-function ArchiveDialog({
-  apiKey,
-  model,
-  onResult,
-  onClose,
-}: {
-  apiKey: string
-  model: string
-  onResult: (r: AnalyzeResult) => void
-  onClose: () => void
-}) {
-  const [data, setData] = useState<ArchiveData | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [err, setErr] = useState("")
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [analyzing, setAnalyzing] = useState(false)
-  const [analyzeErr, setAnalyzeErr] = useState("")
-  const selectAllRef = useRef<HTMLInputElement>(null)
-
-  const keyOf = (it: ArchiveItem) => `${it.sourceId}-${it.newsId}`
-  const llmKey = apiKey.trim()
-
-  useEffect(() => {
-    let alive = true
-    async function load() {
-      try {
-        // 有 key：拉取后用 DeepSeek 初筛去重（几百条 → 最多 50 条）；无 key：直接拉全部
-        const d = llmKey
-          ? await llmFetch<ArchiveData>("shortlist", llmKey, {
-            method: "POST",
-            body: { baseUrl: DEEPSEEK_BASE_URL, model },
-          })
-          : await apiFetch<ArchiveData>("archive")
-        if (alive) {
-          setData(d)
-          // 默认全选
-          setSelected(new Set(d.items.map((it) => `${it.sourceId}-${it.newsId}`)))
-        }
-      } catch (e: any) {
-        if (alive) {
-          setErr(e?.data?.message || e?.message || "拉取失败，请重试")
-        }
-      } finally {
-        if (alive) {
-          setLoading(false)
-        }
-      }
-    }
-    void load()
-    return () => {
-      alive = false
-    }
-  }, [llmKey, model])
-
-  const total = data?.items.length ?? 0
-
-  // 部分勾选时显示半选态（indeterminate 只能由 JS 设置）
-  useEffect(() => {
-    if (selectAllRef.current) {
-      selectAllRef.current.indeterminate = selected.size > 0 && selected.size < total
-    }
-  }, [selected, total])
-
-  function toggle(key: string) {
-    setAnalyzeErr("")
-    setSelected((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) {
-        next.delete(key)
-      } else {
-        next.add(key)
-      }
-      return next
-    })
-  }
-
-  function toggleAll() {
-    setAnalyzeErr("")
-    if (!data) {
-      return
-    }
-    setSelected((prev) => (prev.size < total ? new Set(data.items.map(keyOf)) : new Set()))
-  }
-
-  async function analyze() {
-    if (!data || selected.size === 0) {
-      return
-    }
-    if (!apiKey.trim()) {
-      setAnalyzeErr("请先在左侧填写 DeepSeek API Key")
-      return
-    }
-    const items: SelectedItem[] = data.items
-      .filter((it) => selected.has(keyOf(it)))
-      .map((it) => ({ sourceId: it.sourceId, title: it.title, url: it.url }))
-    setAnalyzing(true)
-    setAnalyzeErr("")
-    try {
-      const r = await requestAnalyze(apiKey.trim(), model, items)
-      onResult(r)
-    } catch (e: any) {
-      setAnalyzeErr(e?.data?.message || e?.message || "分析失败，请重试")
-    } finally {
-      setAnalyzing(false)
-    }
-  }
-
-  let body: ReactNode = null
-  if (loading) {
-    body = (
-      <div className="text-sm op-60 flex items-center gap-2">
-        <span className="i-ph:circle-dashed animate-spin" />
-        {llmKey ? "DeepSeek 精简去重中…（从今日全部新闻里筛出最多 50 条，约十几秒）" : "拉取中…"}
-      </div>
-    )
-  } else if (err) {
-    body = (
-      <div className="p-2 text-sm text-red-500 bg-red-500/10 rounded flex items-center gap-1">
-        <span className="i-ph:warning-circle" />
-        {err}
-      </div>
-    )
-  } else if (data) {
-    body = (
-      <>
-        <div className="text-sm op-70 mb-3">
-          {data.total && data.total > data.count ? (
-            <>
-              已用 DeepSeek 从 <b>{data.total}</b>
-              {" 条精简去重为 "}
-              <b className="color-primary">{data.count}</b>
-              {" 条，勾选要分析的新闻（默认全选）"}
-            </>
-          ) : (
-            <>
-              今日已归档 <b className="color-primary">{data.count}</b>
-              {" 条，勾选要分析的新闻（默认全选）"}
-            </>
-          )}
-        </div>
-        {data.count === 0 ? (
-          <div className="text-sm op-50">今日暂无归档，等自动抓取任务跑过一次后再试。</div>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {data.items.map((it) => {
-              const key = keyOf(it)
-              const checked = selected.has(key)
-              return (
-                <li key={key}>
-                  <label
-                    className={$([
-                      "flex items-center gap-2 text-sm rounded px-2 py-1.5 cursor-pointer transition-colors",
-                      checked ? "bg-primary/10" : "hover:bg-primary/5",
-                    ])}
-                  >
-                    <input type="checkbox" className="shrink-0" checked={checked} onChange={() => toggle(key)} />
-                    <span className="shrink-0 op-50 font-mono text-xs">{bjTime(it.firstSeen)}</span>
-                    <span className="shrink-0 px-1.5 py-0.5 rounded bg-primary/10 text-xs">{it.sourceId}</span>
-                    <span className="truncate" title={it.title}>
-                      {it.title}
-                    </span>
-                    <a
-                      href={it.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="shrink-0 ml-auto op-40 hover:op-100 hover:color-primary"
-                      title="打开原文"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <span className="i-ph:arrow-square-out" />
-                    </a>
-                  </label>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </>
-    )
-  }
-
-  const footer =
-    data && data.count > 0 ? (
-      <div className="flex items-center gap-3 flex-wrap">
-        <label className="flex items-center gap-1.5 text-sm cursor-pointer">
-          <input
-            ref={selectAllRef}
-            type="checkbox"
-            checked={total > 0 && selected.size === total}
-            onChange={toggleAll}
-          />
-          全选
-        </label>
-        <span className="text-xs op-60">
-          已选 {selected.size}
-          {" / "}
-          {total}
-        </span>
-        {analyzeErr && (
-          <span className="text-xs text-red-500 flex items-center gap-1">
-            <span className="i-ph:warning-circle" />
-            {analyzeErr}
-          </span>
-        )}
-        <button
-          type="button"
-          onClick={analyze}
-          disabled={analyzing || selected.size === 0 || !apiKey.trim()}
-          className={$([btnCls, "ml-auto"])}
-        >
-          <span className={analyzing ? "i-ph:circle-dashed animate-spin" : "i-ph:magic-wand"} />
-          {analyzing ? "分析中…" : `立即分析（${selected.size}）`}
-        </button>
-      </div>
-    ) : null
-
-  return (
-    <Modal title="今日新闻汇总" icon="i-ph:database" onClose={onClose} footer={footer}>
-      {body}
-    </Modal>
   )
 }
 
@@ -675,7 +424,6 @@ function AnalyzePage() {
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null)
   const [statusLoading, setStatusLoading] = useState(true)
 
-  const [archiveOpen, setArchiveOpen] = useState(false)
   const [promptOpen, setPromptOpen] = useState(false)
 
   // 加载服务器真实状态，并用「已生效的定时设置」校准草稿（apiKey / 邮箱不动）
@@ -821,14 +569,6 @@ function AnalyzePage() {
     }
   }
 
-  // 拉取汇总弹框分析完成：收下结果，关弹框、开结果框（复用复制 / 发送邮件）
-  function handleArchiveResult(r: AnalyzeResult) {
-    setResult(r)
-    setSendMsg(null)
-    setArchiveOpen(false)
-    setResultOpen(true)
-  }
-
   // 弹框：手动发送当前分析结果（独立于定时任务）
   async function onSendEmail() {
     if (!result) {
@@ -961,14 +701,6 @@ function AnalyzePage() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setArchiveOpen(true)}
-            className="text-sm flex items-center gap-1 px-3 py-1.5 rounded bg-primary/10 hover:bg-primary/20 transition-colors"
-          >
-            <span className="i-ph:database" />
-            拉取汇总
-          </button>
-          <button
-            type="button"
             onClick={() => setPromptOpen(true)}
             className="text-sm flex items-center gap-1 px-3 py-1.5 rounded bg-primary/10 hover:bg-primary/20 transition-colors"
           >
@@ -1038,8 +770,7 @@ function AnalyzePage() {
           )}
 
           <div className="text-xs op-50">
-            点「立即分析」对今日全部素材生成口播稿；或点右上「拉取汇总」——会先用 DeepSeek 把今日新闻精简去重为最多 50
-            条，你再勾选分析。结果均可复制 / 发送邮件。
+            点「立即分析」对今日素材自动筛选高质量新闻并生成口播稿，结果可复制 / 发送邮件。
           </div>
         </section>
 
@@ -1230,14 +961,6 @@ function AnalyzePage() {
         />
       )}
 
-      {archiveOpen && (
-        <ArchiveDialog
-          apiKey={cfg.apiKey}
-          model={cfg.model}
-          onResult={handleArchiveResult}
-          onClose={() => setArchiveOpen(false)}
-        />
-      )}
       {promptOpen && <PromptDialog onClose={() => setPromptOpen(false)} />}
     </div>
   )
