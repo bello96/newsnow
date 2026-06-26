@@ -157,6 +157,9 @@ const PROMPT_META: {
 const promptTextareaCls =
   "w-full h-64 p-3 border border-primary/20 rounded bg-zinc-200/60 dark:bg-zinc-700/40 text-xs font-mono leading-relaxed focus:outline-none focus:border-primary transition-colors resize-y"
 
+// 立即分析的分段进度文案（纯前端预估推进，对应后端 筛选 → 选题 → 写稿）
+const ANALYZE_PHASES = ["立即分析", "精选新闻中…", "选题中…", "写稿中…"]
+
 // 查看/编辑口播稿约束 prompt：两份各一个可编辑文本框，可保存 / 恢复默认
 function PromptDialog({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<PromptData | null>(null)
@@ -419,6 +422,7 @@ function AnalyzePage() {
   const [dailyTime, setDailyTime] = useState(`${pad(settings.email.sendHour)}:${pad(settings.email.sendMinute)}`)
 
   const [analyzing, setAnalyzing] = useState(false)
+  const [analyzePhase, setAnalyzePhase] = useState(0)
   const [analyzeErr, setAnalyzeErr] = useState("")
   const [result, setResult] = useState<AnalyzeResult | null>(null)
   const [resultOpen, setResultOpen] = useState(false)
@@ -565,6 +569,9 @@ function AnalyzePage() {
       return
     }
     setAnalyzing(true)
+    setAnalyzePhase(1)
+    const toSelect = setTimeout(() => setAnalyzePhase(2), 12000)
+    const toWrite = setTimeout(() => setAnalyzePhase(3), 24000)
     try {
       const data = await requestAnalyze(apiKey, cfg.model)
       setResult(data)
@@ -573,7 +580,10 @@ function AnalyzePage() {
     } catch (e: any) {
       setAnalyzeErr(e?.data?.message || e?.message || "分析失败，请重试")
     } finally {
+      clearTimeout(toSelect)
+      clearTimeout(toWrite)
       setAnalyzing(false)
+      setAnalyzePhase(0)
     }
   }
 
@@ -756,7 +766,7 @@ function AnalyzePage() {
 
           <button type="button" onClick={onAnalyze} disabled={analyzing || !cfg.apiKey.trim()} className={btnCls}>
             <span className={analyzing ? "i-ph:circle-dashed animate-spin" : "i-ph:magic-wand"} />
-            {analyzing ? "分析中…" : "立即分析"}
+            {analyzing ? ANALYZE_PHASES[analyzePhase] : "立即分析"}
           </button>
 
           {analyzeErr && (
